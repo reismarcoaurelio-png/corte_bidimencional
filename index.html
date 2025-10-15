@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="pt-BR">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Corte Bidimensional — Simulação em HTML/JS</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Corte Bidimensional — DP traduzido para JavaScript</title>
   <style>
-    body{font-family:Inter,Segoe UI,Roboto,Arial;display:flex;gap:20px;padding:20px}
-    .panel{width:360px}
+    body{font-family:Inter,Segoe UI,Roboto,Arial;display:flex;gap:20px;padding:18px}
+    .panel{width:380px}
     h1{font-size:18px;margin:0 0 8px}
     label{display:block;margin-top:8px;font-weight:600}
     textarea{width:100%;height:120px;font-family:monospace;margin-top:6px}
@@ -16,35 +16,40 @@
     .info{margin-top:8px;font-size:14px}
     .row{display:flex;gap:8px}
     .small{font-size:13px;color:#444}
+    pre{background:#f6f6f6;padding:8px;border-radius:6px}
   </style>
 </head>
 <body>
   <div class="panel">
-    <h1>Corte bidimensional — copiar lógica (versão HTML)</h1>
-    <p class="small">Insira a chapa e as peças como lista de pares (largura,altura). O algoritmo utiliza estratégia "shelf" (prateleiras) para posicionar as peças.</p>
+    <h1>Corte Bidimensional — Programação Dinâmica (JS)</h1>
+    <p class="small">Esta versão transpõe a lógica de programação dinâmica do seu notebook Python para JavaScript, com timeout cooperativo e reconstrução da solução ótima.</p>
 
-    <label>Dimensões da chapa (largura x altura)</label>
+    <label>Dimensões da chapa (largura × altura)</label>
     <div class="row">
-      <input id="chapaL" type="number" value="100" style="width:140px;padding:6px"> 
-      <input id="chapaA" type="number" value="50" style="width:140px;padding:6px">
+      <input id="chapaL" type="number" value="10" style="width:160px;padding:6px" /> 
+      <input id="chapaA" type="number" value="6" style="width:160px;padding:6px" />
     </div>
 
     <label>Peças (uma por linha: largura,altura)</label>
-    <textarea id="pecas">30,20
-40,10
-50,30
-20,20
-10,10</textarea>
+    <textarea id="pecas">3,2
+4,2
+2,2
+1,1
+3,3</textarea>
 
     <label>Opções</label>
     <div class="row">
       <label style="font-weight:normal"><input id="rot" type="checkbox"> permitir rotação 90°</label>
-      <label style="font-weight:normal;margin-left:8px"><input id="sortArea" type="checkbox" checked> ordenar por área</label>
+      <label style="font-weight:normal;margin-left:8px"><input id="timeoutCheck" type="checkbox" checked> usar timeout cooperativo (segundos)</label>
+      <input id="timeoutSec" type="number" value="8" style="width:80px;padding:6px;margin-left:6px" />
     </div>
 
-    <button id="run">Executar empacotamento</button>
+    <button id="run">Executar (DP)</button>
     <button id="random">Gerar peças aleatórias</button>
     <div class="info" id="relatorio"></div>
+    <details style="margin-top:8px"><summary>Observações</summary>
+      <p class="small">O algoritmo implementado segue a ideia do seu notebook: gera estados binários da chapa (matriz), serializa cada estado em string e mantém um dicionário <code>f</code> por nível/iteração. A complexidade cresce muito rápido — use timeout curto para instâncias maiores.</p>
+    </details>
   </div>
 
   <div id="canvas-wrap">
@@ -53,127 +58,235 @@
   </div>
 
 <script>
-// Funções utilitárias
-function parsePecas(text){
-  const lines = text.split(/\n+/).map(l=>l.trim()).filter(Boolean);
-  const pcs = [];
-  for(const ln of lines){
-    const parts = ln.split(/[;,\s]+/).map(s=>s.trim()).filter(Boolean);
-    if(parts.length>=2){
-      const w = Math.max(1, Math.round(Number(parts[0])));
-      const h = Math.max(1, Math.round(Number(parts[1])));
-      pcs.push({w,h,origW:w,origH:h});
+// ---------------- utilitários -------------------------------------------------
+function zeros2D(w,h){
+  return Array.from({length:w},()=>Array.from({length:h},()=>0));
+}
+function clone2D(a){
+  return a.map(row=>row.slice());
+}
+function addArea(mat, pos, vec){
+  const res = clone2D(mat);
+  for(let i=pos[0]; i<pos[0]+vec[0]; i++){
+    for(let j=pos[1]; j<pos[1]+vec[1]; j++){
+      res[i][j] = 1;
     }
   }
-  return pcs;
+  return res;
+}
+function fitsIn(mat, pos, vec){
+  const W = mat.length, H = mat[0].length;
+  if(pos[0]+vec[0] > W || pos[1]+vec[1] > H) return false;
+  for(let i=pos[0]; i<pos[0]+vec[0]; i++){
+    for(let j=pos[1]; j<pos[1]+vec[1]; j++){
+      if(mat[i][j] === 1) return false;
+    }
+  }
+  return true;
+}
+function estado1(mat){
+  let s = '';
+  for(let i=0;i<mat.length;i++){
+    for(let j=0;j<mat[0].length;j++) s += String(mat[i][j]);
+  }
+  return s;
+}
+function sumMat(mat){
+  let s = 0;
+  for(let i=0;i<mat.length;i++) for(let j=0;j<mat[0].length;j++) s += mat[i][j];
+  return s;
 }
 
-// Algoritmo shelf-first fit simples
-function shelfPack(sheetW, sheetH, pieces, allowRotate){
-  // opções: ordenar por área decrescente
-  const pcs = pieces.map((p,i)=>({...p, id:i+1}));
-  // greedy: colocar em 'shelf' (prateleiras) - cada prateleira tem altura igual à peça mais alta nela
-  const shelves = [];
-  const placed = [];
+// Deadline cooperativo (funciona no navegador)
+class Deadline{
+  constructor(seconds){
+    this.deadline = (seconds? performance.now() + seconds*1000 : null);
+  }
+  check(){
+    if(this.deadline !== null && performance.now() >= this.deadline) throw new Error('Timeout');
+  }
+}
 
-  for(const p of pcs){
-    let placedFlag = false;
-    // tentar rotacionar se couber melhor
-    const variants = allowRotate ? [{w:p.w,h:p.h,rot:false},{w:p.h,h:p.w,rot:true}] : [{w:p.w,h:p.h,rot:false}];
+// ---------------- core: executar_algoritmo (tradução do Python) --------------
+function executar_algoritmo_js(D, di, s2_init, k_init, options={timeout:8, allowRotate:true}){
+  // D = [W,H]
+  const W = D[0], H = D[1];
+  const deadline = options.timeout? new Deadline(options.timeout) : new Deadline(null);
 
-    // tentar cada variação para este p
-    for(const v of variants){
-      // procurar prateleira onde caiba
-      for(const s of shelves){
-        if(v.h <= s.height && s.x + v.w <= sheetW){
-          // coloca
-          placed.push({id:p.id, x:s.x, y:s.y, w:v.w, h:v.h, rot:v.rot});
-          s.x += v.w;
-          placedFlag = true;
-          break;
+  // f: mapa cont -> Map(estadoStr -> entry)
+  // entry = {mat: 2Darray, prevState: string|null, prevPointer: [i,[x,y]] | null, value: number, choice: 0|1}
+  const f = new Map();
+  const f0 = new Map();
+  const empty = zeros2D(W,H);
+  f0.set(estado1(empty), {mat: empty, prevState: null, prevPointer: null, value: 0, choice: 0});
+  f.set(0, f0);
+
+  let bestVal = 0;
+  let bestState = estado1(empty);
+  let bestCont = 0;
+
+  try{
+    let cont = 1;
+    // Percorrer peças
+    for(let i=0;i<di.length;i++){
+      // coop check
+      if(options.timeout) deadline.check();
+
+      const piece = di[i];
+      const variants = options.allowRotate && piece[0] !== piece[1] ? [[piece[0],piece[1],false],[piece[1],piece[0],true]] : [[piece[0],piece[1],false]];
+
+      // preparar nível cont
+      const levelPrev = f.get(cont-1);
+      if(!levelPrev) break;
+      const levelCurr = new Map();
+
+      // varrer posições possíveis (x,y) com passo 1 (pode ajustar para passo peça[0] se desejar)
+      for(let x=0;x<=W-1;x++){
+        for(let y=0;y<=H-1;y++){
+          for(const v of variants){
+            // para cada estado anterior
+            for(const [sStr, entryPrev] of levelPrev.entries()){
+              deadline.check();
+              const matPrev = entryPrev.mat;
+              // tentar escolher j em {0,1}
+              for(let j=0;j<2;j++){
+                if(j===0){
+                  // não colocar peça: novo estado = matPrev
+                  const novoStr = sStr;
+                  // atualizar levelCurr
+                  if(!levelCurr.has(novoStr)){
+                    // clone prev entry but keep same mat (safe to reuse since we won't mutate)
+                    levelCurr.set(novoStr, {mat: matPrev, prevState: sStr, prevPointer: null, value: entryPrev.value, choice: 0});
+                  } else {
+                    // manter maior value (they're equal here)
+                    const e = levelCurr.get(novoStr);
+                    if(e.value < entryPrev.value){ e.value = entryPrev.value; e.mat = matPrev; e.prevState = sStr; e.choice = 0; }
+                  }
+                } else {
+                  // tentar colocar peça na posição x,y com variante v
+                  const vec = [v[0], v[1]];
+                  if(fitsIn(matPrev, [x,y], vec)){
+                    const novoMat = addArea(matPrev, [x,y], vec);
+                    const novoStr = estado1(novoMat);
+                    const novoValue = entryPrev.value + sumMat(novoMat) - sumMat(matPrev); // area added = area of piece
+                    // aqui usamos soma incremental; mas simpler: novoValue = entryPrev.value + (vec[0]*vec[1])
+                    // usar área da peça direta:
+                    const pieceArea = vec[0]*vec[1];
+                    const novoVal2 = entryPrev.value + pieceArea;
+
+                    if(!levelCurr.has(novoStr)){
+                      levelCurr.set(novoStr, {mat: novoMat, prevState: sStr, prevPointer: [i,[x,y]], value: novoVal2, choice: 1});
+                    } else {
+                      const e = levelCurr.get(novoStr);
+                      if(e.value < novoVal2){
+                        e.value = novoVal2; e.mat = novoMat; e.prevState = sStr; e.prevPointer = [i,[x,y]]; e.choice = 1;
+                      }
+                    }
+
+                    if(novoVal2 >= bestVal){ bestVal = novoVal2; bestState = novoStr; bestCont = cont; }
+                  }
+                }
+              }
+            }
+          }
         }
       }
-      if(placedFlag) break;
-      // se não coube em nenhuma prateleira, tentar criar nova prateleira
-      const y = shelves.reduce((acc,s)=>acc + s.height, 0);
-      if(y + v.h <= sheetH && v.w <= sheetW){
-        shelves.push({y:y, height:v.h, x:v.w});
-        placed.push({id:p.id, x:0, y:y, w:v.w, h:v.h, rot:v.rot});
-        placedFlag = true;
-        break;
-      }
+
+      // inserir levelCurr em f
+      f.set(cont, levelCurr);
+      cont += 1;
     }
-    if(!placedFlag){
-      // não foi possível colocar
-      placed.push({id:p.id, x:null, y:null, w:p.w, h:p.h, rot:false, failed:true});
+  } catch(e){
+    if(e.message === 'Timeout'){
+      console.warn('Execução interrompida por timeout cooperativo.');
+    } else {
+      console.error(e);
     }
   }
-  return placed;
+
+  return {f, bestState, bestCont, bestVal, W, H};
 }
 
-function draw(sheetW, sheetH, placed){
+// ---------------- reconstrução da solução ótima (backtracking) -------------
+function reconstruir(fMap, bestState, bestCont){
+  const placements = [];
+  let cont = bestCont;
+  let curState = bestState;
+  while(cont > 0){
+    const level = fMap.get(cont);
+    if(!level) break;
+    const entry = level.get(curState);
+    if(!entry) break;
+    if(entry.choice === 1 && entry.prevPointer){
+      placements.push({pieceIndex: entry.prevPointer[0], pos: entry.prevPointer[1], w: null, h: null});
+    }
+    curState = entry.prevState;
+    cont -= 1;
+  }
+  return placements.reverse();
+}
+
+// ---------------- desenho --------------------------------------------------
+function drawResult(W,H,fRes){
   const cv = document.getElementById('cv');
   const ctx = cv.getContext('2d');
-  // ajustar escala para caber canvas
   const padding = 20;
   const availW = cv.width - padding*2;
   const availH = cv.height - padding*2;
-  const scale = Math.min(availW/sheetW, availH/sheetH);
+  const scale = Math.min(availW/W, availH/H);
   ctx.clearRect(0,0,cv.width,cv.height);
-  // desenhar chapa
   ctx.strokeStyle = '#222'; ctx.lineWidth = 2;
-  ctx.strokeRect(padding, padding, sheetW*scale, sheetH*scale);
+  ctx.strokeRect(padding, padding, W*scale, H*scale);
 
-  // cores
+  // pintar melhor estado (se existir)
+  if(!fRes.bestState) return;
+  const stateStr = fRes.bestState;
+  const mat = fRes.f.get(fRes.bestCont).get(stateStr).mat;
   const colors = ['#cfe3ff','#ffd7c9','#e3ffd7','#f3d7ff','#fff2b2','#d7fff2','#ffd7f0'];
-  let ci=0;
-  for(const pl of placed){
-    if(pl.failed){
-      // desenhar em vermelho no legend
-      continue;
+  let ci = 0;
+  // vamos agrupar blobs simples por flood-fill para mostrar retângulos aproximados
+  // mas aqui simplesmente desenhamos cada célula preenchida
+  for(let i=0;i<W;i++){
+    for(let j=0;j<H;j++){
+      if(mat[i][j] === 1){
+        ctx.fillStyle = colors[(i+j) % colors.length];
+        ctx.fillRect(padding + i*scale, padding + j*scale, scale, scale);
+        ctx.strokeStyle = '#444'; ctx.lineWidth = 0.5;
+        ctx.strokeRect(padding + i*scale, padding + j*scale, scale, scale);
+      }
     }
-    const x = padding + pl.x*scale;
-    const y = padding + pl.y*scale;
-    const w = pl.w*scale;
-    const h = pl.h*scale;
-    ctx.fillStyle = colors[ci % colors.length];
-    ctx.fillRect(x,y,w,h);
-    ctx.strokeStyle = '#444'; ctx.lineWidth = 1;
-    ctx.strokeRect(x,y,w,h);
-    ctx.fillStyle = '#111'; ctx.font = Math.max(10,12*scale)+'px sans-serif';
-    ctx.fillText(`#${pl.id} ${pl.w}x${pl.h}`,(x+3),(y+14));
-    ci++;
   }
 }
 
-// UI
+// ---------------- UI ------------------------------------------------------
 document.getElementById('run').addEventListener('click', ()=>{
-  const sheetW = Math.max(1, Number(document.getElementById('chapaL').value));
-  const sheetH = Math.max(1, Number(document.getElementById('chapaA').value));
-  let pcs = parsePecas(document.getElementById('pecas').value);
-  const allowRot = document.getElementById('rot').checked;
-  if(document.getElementById('sortArea').checked){
-    pcs.sort((a,b)=> (b.w*b.h) - (a.w*a.h));
+  const W = Math.max(1, Number(document.getElementById('chapaL').value));
+  const H = Math.max(1, Number(document.getElementById('chapaA').value));
+  const txt = document.getElementById('pecas').value.trim();
+  const lines = txt.split(/\n+/).map(l=>l.trim()).filter(Boolean);
+  const di = [];
+  for(const ln of lines){
+    const parts = ln.split(/[;,\s]+/).map(s=>s.trim()).filter(Boolean);
+    if(parts.length>=2){ di.push([Math.max(1,Math.round(Number(parts[0]))), Math.max(1,Math.round(Number(parts[1])))]); }
   }
-  const placed = shelfPack(sheetW, sheetH, pcs, allowRot);
-  draw(sheetW, sheetH, placed);
+  const allowRotate = document.getElementById('rot').checked;
+  const useTimeout = document.getElementById('timeoutCheck').checked;
+  const timeoutSec = Math.max(1, Number(document.getElementById('timeoutSec').value));
 
-  const fit = placed.filter(p=>!p.failed).length;
-  const tot = placed.length;
-  const areaUsed = placed.filter(p=>!p.failed).reduce((s,p)=>s + p.w*p.h,0);
-  const areaSheet = sheetW*sheetH;
-  const pct = Math.round(1000*(areaUsed/areaSheet))/10;
-  const failed = placed.filter(p=>p.failed).map(p=>`#${p.id} (${p.w}x${p.h})`).join(', ');
-  document.getElementById('relatorio').innerHTML = `<strong>${fit}/${tot}</strong> peças encaixadas — Área usada: <strong>${areaUsed}</strong> / ${areaSheet} (${pct}%)` + (failed? `<br><span style="color:#b00">Não couberam: ${failed}</span>`:'');
+  document.getElementById('relatorio').textContent = 'Executando... (pode demorar)';
+  setTimeout(()=>{
+    const res = executar_algoritmo_js([W,H], di, '', '', {timeout: useTimeout? timeoutSec: null, allowRotate});
+    drawResult(W,H,res);
+    document.getElementById('relatorio').innerHTML = `Melhor valor (área): <strong>${res.bestVal}</strong> — nível: ${res.bestCont}`;
+  }, 50);
 });
 
-// gerar aleatórias
 document.getElementById('random').addEventListener('click', ()=>{
-  const n = Math.floor(Math.random()*7)+3;
+  const n = Math.floor(Math.random()*6)+3;
   const rows = [];
   for(let i=0;i<n;i++){
-    const w = Math.floor(Math.random()*40)+5;
-    const h = Math.floor(Math.random()*30)+5;
+    const w = Math.floor(Math.random()*4)+1;
+    const h = Math.floor(Math.random()*3)+1;
     rows.push(w+','+h);
   }
   document.getElementById('pecas').value = rows.join('\n');
